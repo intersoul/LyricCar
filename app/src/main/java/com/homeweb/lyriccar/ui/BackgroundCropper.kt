@@ -23,6 +23,7 @@ import android.widget.LinearLayout
 import com.homeweb.lyriccar.data.Diagnostics
 import com.homeweb.lyriccar.data.carlyricDirectory
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import kotlin.math.max
@@ -38,6 +39,14 @@ import kotlin.math.min
 object BackgroundImages {
 
     const val FILE_NAME = com.homeweb.lyriccar.LyricCarApp.BACKGROUND_IMAGE_NAME
+
+    /**
+     * 上一次读取失败是不是「没有读权限」。
+     * 界面据此决定要不要换一个选择器重试 —— 车机文件管理器的老毛病。
+     */
+    @Volatile
+    var lastFailureWasPermission: Boolean = false
+        private set
 
     /** 目标画面宽高比 = 屏幕宽高比。 */
     fun screenAspect(activity: Activity): Float {
@@ -100,10 +109,36 @@ object BackgroundImages {
      * —— 只在旧系统（有存储权限）或自己应用目录下能奏效，失败就返回 null 让界面提示。
      */
     private fun openSource(context: Context, uri: Uri): InputStream? {
+        lastFailureWasPermission = false
+
+        // 直接给了文件路径的情况（相册、部分车机文件管理器会这么返回）。
+        if (uri.scheme == "file") {
+            val path = uri.path
+            if (!path.isNullOrEmpty()) {
+                try {
+                    Diagnostics.log("[背景] 按 file:// 路径读取：$path")
+                    return File(path).inputStream()
+                } catch (error: Exception) {
+                    Diagnostics.log("[背景] file:// 路径读不了：$error")
+                }
+            }
+        }
+
         try {
             context.contentResolver.openInputStream(uri)?.let { return it }
         } catch (error: Exception) {
+            if (error is SecurityException) lastFailureWasPermission = true
             Diagnostics.log("[背景] 选择器 URI 打不开：$error")
+        }
+        // 少数 provider 只实现了 openFileDescriptor，没实现 openInputStream。
+        try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.let { descriptor ->
+                Diagnostics.log("[背景] 改走 openFileDescriptor")
+                return FileInputStream(descriptor.fileDescriptor)
+            }
+        } catch (error: Exception) {
+            if (error is SecurityException) lastFailureWasPermission = true
+            Diagnostics.log("[背景] openFileDescriptor 也不行：$error")
         }
         val segment = try {
             uri.lastPathSegment

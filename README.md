@@ -64,6 +64,8 @@
 - 歌词库自动清理：每次启动把「不到 5 句」或「只覆盖 10 秒以内」的记录删掉 —— 列表里滑过去、没完整听的歌不用占地方；自己导入的不动。
 - 外观跟随系统：设置 → 外观选「跟随系统」，车机切白天 / 夜间模式时 App 自己换浅色 / 深色。比亚迪的框架会吞掉非白名单 App 的 uimode 变更，所以这里监听车机的 `ui_night_mode` 设置，切了立刻重建界面。
 - **悬浮歌词（桌面歌词）**：设置 → 悬浮歌词，把当前几句歌词浮在导航 / 桌面上面，LyricCar 自己在前台时自动隐藏。可调显示行数（1 / 2 / 3 / 5）、字号、当前句颜色、底衬（无 / 淡 / 深）、**文字黑边描边（无 / 细 / 粗）**、**固定窗口宽度（30%~95%）**；拖动换位置、松手记住，可锁定后点击穿透到下面的导航，点一下回到 LyricCar。前台服务维持，App 退到后台歌词照常滚动。
+- **没有封面时自动生成一张**：蓝牙这套链路拿不到专辑图（车机蓝牙栈没实现 AVRCP 1.6 的封面传输），所以没图时用「歌手 / 专辑」算一个稳定的色相做渐变底，压上首字母（环球新知 → 环，Michael Jackson → MJ），同一首歌永远同一个颜色；有真封面时照常显示真图，全程不联网、不申请权限。
+- **选背景图更耐造**：按「授权成功率」依次尝试系统文档选择器 / 通用打开方式 / 图库，某个选择器回传的 Uri 没有读权限时自动换下一个；也可以在图库 / 文件管理器里「分享 → LyricCar」把图片直接送进来。
 - 关于面板：版本号、开发者、GitHub 地址、版权声明，链接可一键打开 / 复制。
 - 不锁横屏；除悬浮歌词的「显示在其他应用上层」外不申请多余权限（只在打开悬浮歌词时申请，Android 10+ 导出不需要存储权限）。
 
@@ -141,16 +143,16 @@ app/src/main/res/                     主题、颜色、应用名、启动图标
 # 本机 Android Studio 自带 JBR（没有单独装 JDK 时）
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 
-./gradlew assembleDebug      # app/build/outputs/apk/debug/LyricCar v2.6.2-debug.apk
-./gradlew assembleRelease    # app/build/outputs/apk/release/LyricCar v2.6.2.apk
+./gradlew assembleDebug      # app/build/outputs/apk/debug/LyricCar v2.6.3-debug.apk
+./gradlew assembleRelease    # app/build/outputs/apk/release/LyricCar v2.6.3.apk
 ```
 
 APK 文件名按 `LyricCar v{版本号}` 生成，版本号在 `app/build.gradle.kts` 顶部的 `appVersionName` 里改一处，「关于」面板显示的是同一个值。
 
-本工程没有 native 库，生成的 APK 约 0.8 MB；直接安装 `LyricCar v2.6.2.apk` 即可。文件名带空格，命令行安装要加引号：
+本工程没有 native 库，生成的 APK 约 0.8 MB；直接安装 `LyricCar v2.6.3.apk` 即可。文件名带空格，命令行安装要加引号：
 
 ```bash
-adb install -r "app/build/outputs/apk/release/LyricCar v2.6.2.apk"
+adb install -r "app/build/outputs/apk/release/LyricCar v2.6.3.apk"
 ```
 
 发布签名口令放在 `app/key.properties`（已被 `.gitignore` 排除，模板见 `app/key.properties.example`）。没配这个文件时 release 会退回 debug 签名，只够本地跑通构建，**不要**拿那种包当正式包。
@@ -273,6 +275,9 @@ adb install -r "app/build/outputs/apk/release/LyricCar v2.6.2.apk"
 - 描边 + 固定宽度：底衬「无」+ 描边「粗」压在浅色高德地图上清晰可读；窗口宽度拖到 44% 后长句在窗口内换行，窗口本身不再随歌词长短左右跳；设置里的宽度滑杆和描边 chips 生效、面板预览同步；
 - 悬浮窗拖动后松手记住位置，杀掉 App 重开仍在原位置；锁定后点击穿透到导航；单击悬浮窗回到 LyricCar；LyricCar 在前台时悬浮窗隐藏；
 - BYD 限制实测：不在「加速白名单」时按 Home 会被 `RapidModeService` 强杀（日志 `kill3rdApp`），加入白名单后正常；开机不会自动恢复（日志 `ssc_skip ... ignored`），打开一次 App 即可。
+- 背景图选择实测：BYD 文件管理器回传的 `content://com.android.providers.downloads.documents/...` 不带 `FLAG_GRANT_READ_URI_PERMISSION`（报 `SecurityException: Permission Denial ... ACTION_OPEN_DOCUMENT`），改成多选择器依次兜底后能正常读图；「分享 → LyricCar」同样可用；
+- 封面占位实测：蓝牙放歌（无专辑图）时封面位置显示渐变块 + 「环」，换歌换色，深浅色主题各一套；
+- 蓝牙封面调查结论：本车 `/system/app/MtkBluetooth` 的 vdex 里有完整的 `Avrcp*` 类，但 `BipClient` / `BipServer` / `7163DD54` 命中为 0，且日志中无任何 BIP/OBEX 图像传输 —— 协议支持、这套栈没实现，第三方 App 也无公开 API 可取。
 
 ## 用 adb 打开「通知使用权」
 
@@ -314,7 +319,7 @@ App 里所有 `[LyricCar]` 日志同时进 logcat 和 `diagnostics.log`。启动
 
 ```
 ──── 环境自查 ────
-App 版本 2.6.2
+App 版本 2.6.3
 ✓ 通知使用权：已授予
 监听组件：com.homeweb.lyriccar/com.homeweb.lyriccar.MediaSessionListenerService
 ──── 系统与会话 ────

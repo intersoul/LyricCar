@@ -73,6 +73,16 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!--
+              车机自带的文件管理器经常把 content:// URI 传回来却不带上读权限，
+              选完图会抛 SecurityException。相册里「分享 / 发送到」走这条路，
+              图片会带着真实授权过来，所以留一个接收入口。
+            -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
         </activity>
 
         <!--

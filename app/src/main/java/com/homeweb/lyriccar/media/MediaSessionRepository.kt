@@ -54,6 +54,7 @@ class MediaSessionRepository(private val context: Context) {
 
     private var artUri = ""
     private var artBytes: ByteArray? = null
+    private var lastMetaKeys = ""
     private var artSentForUri: String? = null
     private val labelCache = mutableMapOf<String, String>()
 
@@ -300,6 +301,12 @@ class MediaSessionRepository(private val context: Context) {
         val state = current.playbackState
         val durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
         val uri = artUriOf(metadata)
+        // 诊断用：看看这个播放器到底给了哪些字段、封面是不是真的带过来了。
+        val metaKeys = metadata?.keySet()?.joinToString(",") ?: "none"
+        if (metaKeys != lastMetaKeys) {
+            lastMetaKeys = metaKeys
+            Log.i(TAG, "[封面] ${current.packageName} keys=$metaKeys artUri='$uri'")
+        }
         if (uri != artUri) {
             artUri = uri
             artBytes = null

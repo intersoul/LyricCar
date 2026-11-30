@@ -578,7 +578,7 @@ class MainScreen(
             sourceChip.visibility = View.GONE
         }
 
-        updateCover(media.artUri, media.artBytes)
+        updateCover(media)
 
         val total = media.durationMs
         val position = (state.derivedPositionMs ?: media.positionMs).coerceAtLeast(0)
@@ -680,16 +680,21 @@ class MainScreen(
         }
     }
 
-    private fun updateCover(uri: String, bytes: ByteArray?) {
+    /**
+     * 封面：有就显示真图，没有就用「离线生成」的占位 ——
+     * 用歌手 / 专辑名算一个稳定的色相做渐变，再把首字母压上去。
+     * 蓝牙这边拿不到图（车机蓝牙栈没实现 AVRCP 封面），所以绝大多数时候走这里。
+     */
+    private fun updateCover(media: com.homeweb.lyriccar.model.MediaInfo) {
+        val bytes = media.artBytes
         if (bytes == null) {
-            cover.visibility = View.GONE
-            coverPlaceholder.visibility = View.VISIBLE
+            showCoverFallback(media)
             lastArtUri = ""
             lastArtBytes = null
             return
         }
-        if (uri == lastArtUri && bytes === lastArtBytes) return
-        lastArtUri = uri
+        if (media.artUri == lastArtUri && bytes === lastArtBytes) return
+        lastArtUri = media.artUri
         lastArtBytes = bytes
         val bitmap = try {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
@@ -697,13 +702,82 @@ class MainScreen(
             null
         }
         if (bitmap == null) {
-            cover.visibility = View.GONE
-            coverPlaceholder.visibility = View.VISIBLE
+            showCoverFallback(media)
         } else {
             cover.setImageBitmap(bitmap)
             cover.visibility = View.VISIBLE
             coverPlaceholder.visibility = View.GONE
         }
+    }
+
+    private fun showCoverFallback(media: com.homeweb.lyriccar.model.MediaInfo) {
+        val seed = media.artist.ifBlank { media.album }.ifBlank { media.title }
+        val initials = coverInitials(seed)
+        cover.visibility = View.GONE
+        coverPlaceholder.visibility = View.VISIBLE
+        if (coverPlaceholder.text.toString() != initials) coverPlaceholder.text = initials
+        coverPlaceholder.background = coverGradient(seed)
+        coverPlaceholder.setTextColor(Color.argb(236, 255, 255, 255))
+        coverPlaceholder.setTextSize(
+            TypedValue.COMPLEX_UNIT_SP,
+            when {
+                initials == "♪" -> 46f
+                initials.length == 1 -> 54f
+                else -> 40f
+            },
+        )
+        coverPlaceholder.setShadowLayer(
+            activity.dp(10).toFloat(),
+            0f,
+            activity.dp(2).toFloat(),
+            Color.argb(70, 0, 0, 0),
+        )
+    }
+
+    /** 中文取第一个字，英文取前两个词的首字母。 */
+    private fun coverInitials(seed: String): String {
+        val trimmed = seed.trim()
+        if (trimmed.isEmpty()) return "♪"
+        val first = trimmed.first()
+        if (first.code > 0x2E80) return first.toString()
+        val words = trimmed.split(Regex("[\\s\\-/_·]+")).filter { it.isNotBlank() }
+        return when {
+            words.isEmpty() -> "♪"
+            words.size == 1 -> words[0].take(1).uppercase()
+            else -> (words[0].take(1) + words[1].take(1)).uppercase()
+        }
+    }
+
+    /** 同一首歌永远同一个配色：对名字取哈希，映射到色相。 */
+    private fun coverGradient(seed: String): android.graphics.drawable.Drawable {
+        val light = Palette.mode == ThemeMode.LIGHT
+        val safe = seed.ifBlank { "lyriccar" }
+        val hue = ((safe.hashCode() % 360) + 360) % 360
+        val top = Color.HSVToColor(
+            floatArrayOf(
+                hue.toFloat(),
+                if (light) 0.24f else 0.36f,
+                if (light) 0.92f else 0.56f,
+            ),
+        )
+        val bottom = Color.HSVToColor(
+            floatArrayOf(
+                ((hue + 46) % 360).toFloat(),
+                if (light) 0.36f else 0.54f,
+                if (light) 0.72f else 0.29f,
+            ),
+        )
+        val radius = activity.dp(16).toFloat()
+        val base = android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+            intArrayOf(top, bottom),
+        ).apply { cornerRadius = radius }
+        // 左上角一道柔光，右下角压暗一点，避免色块太平。
+        val sheen = android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.argb(46, 255, 255, 255), Color.argb(0, 255, 255, 255), Color.argb(38, 0, 0, 0)),
+        ).apply { cornerRadius = radius }
+        return android.graphics.drawable.LayerDrawable(arrayOf(base, sheen))
     }
 
     fun refreshNotificationAccess() {

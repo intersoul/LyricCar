@@ -8,6 +8,7 @@ import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.View
 import android.view.WindowInsetsController
@@ -30,6 +31,10 @@ class MainActivity : Activity() {
 
     /** 用户被引导去开悬浮窗权限；回来时若已经授权，就把他刚才要的悬浮窗打开。 */
     private var pendingOverlayEnable = false
+
+    /** 选背景图时依次尝试的选择器；某个返回的 URI 读不了（没给权限）就自动换下一个。 */
+    private var pickerCandidates: List<Intent> = emptyList()
+    private var pickerIndex = 0
 
     private val stateHandler: (LyricSessionState) -> Unit = { state -> screen.render(state) }
     private val themeHandler: () -> Unit = { applyThemeIfNeeded() }
@@ -58,6 +63,13 @@ class MainActivity : Activity() {
 
         setupWindow()
         screen.render(app.currentState())
+        handleIncomingImage(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingImage(intent)
     }
 
     private fun setupWindow() {
@@ -128,30 +140,49 @@ class MainActivity : Activity() {
 
     /** 打开系统文件管理器 / 图库选一张背景图。 */
     fun pickBackgroundImage() {
-        // 优先用系统自带的 DocumentsUI：它会把选中文件的读权限一起授过来。
-        // 部分车机文件管理器（实测 BYD）返回的是没授权的 content:// URI，读不了。
-        val candidates = listOf(
-            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "image/*"
-                setPackage("com.android.documentsui")
-            },
-            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "image/*"
-            },
-            Intent(Intent.ACTION_GET_CONTENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "image/*"
+        pickerCandidates = buildPickerIntents()
+        pickerIndex = 0
+        launchPicker()
+    }
+
+    /**
+     * 按「授权成功率」排的选择器。
+     *
+     * 实测 BYD 车机自带的文件管理器：能打开、能选中，但回传的
+     * `content://com.android.providers.downloads.documents/document/msf%3A...`
+     * 没带 FLAG_GRANT_READ_URI_PERMISSION，一读就 SecurityException。
+     * 所以这里排了四个，读不到就自动换下一个，而不是让用户干瞪眼。
+     */
+    private fun buildPickerIntents(): List<Intent> {
+        fun document(action: String) = Intent(action).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return listOf(
+            // 1. 系统 DocumentsUI：正常会把读权限一起授过来。
+            document(Intent.ACTION_OPEN_DOCUMENT).apply { setPackage("com.android.documentsui") },
+            // 2. 任意文件管理器。
+            document(Intent.ACTION_OPEN_DOCUMENT),
+            // 3. GET_CONTENT：多数 ROM 会先把文件复制到自己的缓存再授权。
+            document(Intent.ACTION_GET_CONTENT),
+            // 4. 相册：content://media/external/images/media/… 一定带读权限（车机上最稳）。
+            Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             },
         )
-        for (intent in candidates) {
+    }
+
+    private fun launchPicker() {
+        while (pickerIndex < pickerCandidates.size) {
+            val intent = pickerCandidates[pickerIndex]
             try {
-                Diagnostics.log("[背景] 打开选择器：${intent.action}")
+                Diagnostics.log("[背景] 打开选择器 #$pickerIndex：${intent.action}")
                 startActivityForResult(intent, REQUEST_BACKGROUND_IMAGE)
                 return
             } catch (error: Exception) {
-                Diagnostics.log("[背景] 打开选择器失败：$error")
+                Diagnostics.log("[背景] 选择器 #$pickerIndex 不可用：$error")
+                pickerIndex++
             }
         }
         toast(this, "这台车机没有可用的图片选择器")
@@ -166,11 +197,29 @@ class MainActivity : Activity() {
             return
         }
         if (requestCode != REQUEST_BACKGROUND_IMAGE) return
-        val uri: Uri = data?.data ?: run {
+        val uri: Uri? = data?.data
+            ?: data?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            ?: @Suppress("DEPRECATION") data?.getParcelableExtra(Intent.EXTRA_STREAM)
+        if (uri == null) {
             Diagnostics.log("[背景] 选择器返回但没有图片：resultCode=$resultCode")
             return
         }
+        // 能持久化就持久化：有些 ROM 的选择器只在返回那一刻给临时授权。
+        try {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {
+        }
         Diagnostics.log("[背景] 选择器返回：resultCode=$resultCode uri=$uri")
+        loadBackgroundFrom(uri, allowPickerFallback = true)
+    }
+
+    /**
+     * 读一张图并进裁剪界面。
+     *
+     * allowPickerFallback：选图失败且原因是「没读权限」时，自动换下一个选择器，
+     * 不把这个选择器的毛病算到用户头上。
+     */
+    private fun loadBackgroundFrom(uri: Uri, allowPickerFallback: Boolean) {
         toast(this, "正在读取图片…")
         Thread {
             val bitmap = try {
@@ -185,13 +234,38 @@ class MainActivity : Activity() {
                     ),
             )
             runOnUiThread {
-                if (bitmap == null) {
-                    toast(this, "这张图片读不出来，换一张试试")
-                } else {
-                    showBackgroundCropper(bitmap)
+                when {
+                    bitmap != null -> showBackgroundCropper(bitmap)
+                    allowPickerFallback &&
+                        BackgroundImages.lastFailureWasPermission &&
+                        pickerIndex + 1 < pickerCandidates.size -> {
+                        pickerIndex++
+                        Diagnostics.log("[背景] URI 没带读权限，换选择器 #$pickerIndex 重试")
+                        toast(this, "这个文件管理器没把读权限传过来，换个入口再选一次")
+                        screen.postDelayed({ launchPicker() }, 260)
+                    }
+                    else -> toast(this, "这张图片读不出来，换一张试试")
                 }
             }
         }.start()
+    }
+
+    /** 支持「分享图片给 LyricCar」：相册长按 → 分享 → LyricCar，直接当背景。 */
+    private fun handleIncomingImage(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_VIEW) return
+        val uri: Uri? = intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            ?: @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            ?: intent.data
+        if (uri == null) {
+            Diagnostics.log("[背景] 外部图片没有 URI：$action")
+            return
+        }
+        // 置空 action，避免转屏重建时又进一次。
+        intent.action = null
+        Diagnostics.log("[背景] 收到外部图片：$uri")
+        loadBackgroundFrom(uri, allowPickerFallback = false)
     }
 
     private fun showBackgroundCropper(bitmap: Bitmap) {
