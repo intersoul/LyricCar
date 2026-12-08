@@ -269,21 +269,31 @@ class MainActivity : Activity() {
     }
 
     private fun showBackgroundCropper(bitmap: Bitmap) {
-        BackgroundCropperDialog(this, bitmap) { cropped ->
-            val saved = BackgroundImages.save(this, cropped, BackgroundImages.targetWidth(this))
-            if (saved) {
-                app.setBackground(
-                    // 保留用户选的左栏底色 / 纯色档位，只把模式换成图片。
-                    app.settings.background.copy(
-                        mode = BackgroundMode.IMAGE,
-                        imageName = LyricCarApp.BACKGROUND_IMAGE_NAME,
-                    ),
-                )
-                toast(this, "背景已更新")
-            } else {
-                toast(this, "保存背景失败")
-            }
-            if (!cropped.isRecycled) cropped.recycle()
+        BackgroundCropperDialog(this, bitmap, screen.backgroundAspect()) { source, focusX, focusY, zoom, anchorX, anchorY ->
+            // 2048 的图压 JPEG 要几百毫秒，别卡主线程。
+            Thread {
+                val saved = BackgroundImages.save(this, source)
+                runOnUiThread {
+                    if (saved) {
+                        app.setBackground(
+                            // 保留用户选的左栏底色 / 底色档位，只把模式换成图片。
+                            app.settings.background.copy(
+                                mode = BackgroundMode.IMAGE,
+                                imageName = LyricCarApp.BACKGROUND_IMAGE_NAME,
+                                focusX = focusX,
+                                focusY = focusY,
+                                zoom = zoom,
+                                anchorX = anchorX,
+                                anchorY = anchorY,
+                            ),
+                        )
+                        toast(this, "背景已更新")
+                    } else {
+                        toast(this, "保存背景失败")
+                    }
+                    if (!source.isRecycled) source.recycle()
+                }
+            }.start()
         }.show()
     }
 

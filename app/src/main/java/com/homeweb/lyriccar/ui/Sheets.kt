@@ -43,6 +43,7 @@ import com.homeweb.lyriccar.model.LyricFieldPreference
 import com.homeweb.lyriccar.model.LyricFontScale
 import com.homeweb.lyriccar.model.LyricLine
 import com.homeweb.lyriccar.model.LyricLineSpacing
+import com.homeweb.lyriccar.model.LyricVisual
 import com.homeweb.lyriccar.model.PanelTone
 import com.homeweb.lyriccar.model.SourceChannel
 import com.homeweb.lyriccar.model.StoredSong
@@ -829,6 +830,29 @@ class SettingsSheet(
         styleSection.addView(stylePreview(display), matchWidthWrap())
         styleSection.addView(space(activity, 14))
 
+        styleSection.addView(styleLabel("风格"))
+        styleSection.addView(space(activity, 8))
+        styleSection.addView(
+            chipRow(
+                LyricVisual.entries.map { visual ->
+                    chip(visual.label, display.visual == visual) {
+                        pick(display.copy(visual = visual))
+                    }
+                },
+            ),
+            matchWidthWrap(),
+        )
+        styleSection.addView(space(activity, 6))
+        styleSection.addView(
+            textView(
+                activity,
+                "Apple：当前句锐利放大带光晕，旁边几句逐层虚化，滚动更有弹性",
+                13,
+                Palette.TEXT_SECONDARY,
+            ),
+        )
+
+        styleSection.addView(space(activity, 12))
         styleSection.addView(styleLabel("字号"))
         styleSection.addView(space(activity, 8))
         styleSection.addView(

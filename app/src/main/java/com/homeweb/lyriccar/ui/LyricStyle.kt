@@ -3,6 +3,7 @@ package com.homeweb.lyriccar.ui
 import com.homeweb.lyriccar.model.LyricAlignment
 import com.homeweb.lyriccar.model.LyricColorPreset
 import com.homeweb.lyriccar.model.LyricDisplay
+import com.homeweb.lyriccar.model.LyricVisual
 import com.homeweb.lyriccar.model.ThemeMode
 
 /**
@@ -15,6 +16,7 @@ data class LyricStyle(
     val centered: Boolean = false,
     val activeColor: Int = Palette.ACCENT,
     val inactiveColor: Int = Palette.LYRIC_INACTIVE,
+    val visual: LyricVisual = LyricVisual.CLASSIC,
 )
 
 fun lyricStyleOf(display: LyricDisplay): LyricStyle {
@@ -30,5 +32,6 @@ fun lyricStyleOf(display: LyricDisplay): LyricStyle {
         centered = display.alignment == LyricAlignment.CENTER,
         activeColor = active,
         inactiveColor = Palette.LYRIC_INACTIVE,
+        visual = display.visual,
     )
 }

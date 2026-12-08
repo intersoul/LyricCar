@@ -9,6 +9,7 @@ import com.homeweb.lyriccar.model.LyricDisplay
 import com.homeweb.lyriccar.model.LyricFieldPreference
 import com.homeweb.lyriccar.model.LyricFontScale
 import com.homeweb.lyriccar.model.LyricLineSpacing
+import com.homeweb.lyriccar.model.LyricVisual
 import com.homeweb.lyriccar.model.OverlayBackdrop
 import com.homeweb.lyriccar.model.OverlayOutline
 import com.homeweb.lyriccar.model.OverlayStyle
@@ -40,6 +41,7 @@ data class AppSettings(
         put("keepScreenOn", keepScreenOn)
         put("theme", theme.name.lowercase())
         put("splitRatio", splitRatio.toDouble())
+        put("lyricVisual", lyric.visual.name.lowercase())
         put("lyricFont", lyric.font.name.lowercase())
         put("lyricSpacing", lyric.spacing.name.lowercase())
         put("lyricAlign", lyric.alignment.name.lowercase())
@@ -48,6 +50,11 @@ data class AppSettings(
         put("bgColor", background.color.name.lowercase())
         put("bgImage", background.imageName)
         put("bgPanel", background.panel.name.lowercase())
+        put("bgFocusX", background.focusX)
+        put("bgFocusY", background.focusY)
+        put("bgZoom", background.zoom)
+        put("bgAnchorX", background.anchorX)
+        put("bgAnchorY", background.anchorY)
         put("overlayEnabled", overlay.enabled)
         put("overlayLines", overlay.lines)
         put("overlayFont", overlay.font.name.lowercase())
@@ -97,6 +104,7 @@ data class AppSettings(
                         json.optDouble("splitRatio", DEFAULT_SPLIT_RATIO.toDouble()).toFloat(),
                     ),
                     lyric = LyricDisplay(
+                        visual = LyricVisual.fromName(json.optString("lyricVisual")),
                         font = LyricFontScale.fromName(json.optString("lyricFont")),
                         spacing = LyricLineSpacing.fromName(json.optString("lyricSpacing")),
                         alignment = LyricAlignment.fromName(json.optString("lyricAlign")),
@@ -107,6 +115,11 @@ data class AppSettings(
                         color = BackgroundColorPreset.fromName(json.optString("bgColor")),
                         imageName = json.optString("bgImage"),
                         panel = PanelTone.fromName(json.optString("bgPanel")),
+                        focusX = json.optDouble("bgFocusX", 0.5).toFloat().coerceIn(0f, 1f),
+                        focusY = json.optDouble("bgFocusY", 0.5).toFloat().coerceIn(0f, 1f),
+                        zoom = json.optDouble("bgZoom", 1.0).toFloat().coerceIn(1f, 4f),
+                        anchorX = json.optDouble("bgAnchorX", 0.5).toFloat().coerceIn(0f, 1f),
+                        anchorY = json.optDouble("bgAnchorY", 0.5).toFloat().coerceIn(0f, 1f),
                     ),
                     channel = SourceChannel.fromName(json.optString("channel")),
                     overlay = OverlayStyle(

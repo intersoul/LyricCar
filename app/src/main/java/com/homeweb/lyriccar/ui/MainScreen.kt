@@ -6,7 +6,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.LayerDrawable
 import android.os.Build
@@ -487,10 +486,9 @@ class MainScreen(
                     leftPanel.background = leftPanelBackground()
                     rightPanel.setBackgroundColor(Palette.BACKGROUND)
                 } else {
-                    val image = BitmapDrawable(resources, bitmap).apply {
-                        gravity = Gravity.FILL
-                        isFilterBitmap = true
-                    }
+                    // 按窗口比例居中裁切，转屏 / 分屏都不会把图拉变形。
+                    val style = app.settings.background
+                    val image = CropFillDrawable(bitmap, style.focusX, style.focusY, style.zoom, style.anchorX, style.anchorY)
                     val scrim = ColorDrawable(
                         withAlpha(
                             Palette.BACKGROUND,
@@ -555,6 +553,13 @@ class MainScreen(
         requestApplyInsets()
     }
 
+    /** 背景图实际覆盖的区域比例（去掉系统栏留白），取景框按它算，预览才和最终效果一致。 */
+    fun backgroundAspect(): Float {
+        val w = width - paddingLeft - paddingRight
+        val h = height - paddingTop - paddingBottom
+        return if (w > 0 && h > 0) w.toFloat() / h else BackgroundImages.screenAspect(activity)
+    }
+
     fun render(state: LyricSessionState) {
         lastState = state
         val media = state.media
@@ -578,7 +583,7 @@ class MainScreen(
             sourceChip.visibility = View.GONE
         }
 
-        updateCover(media)
+        updateCover(media, artistLabel(state))
 
         val total = media.durationMs
         val position = (state.derivedPositionMs ?: media.positionMs).coerceAtLeast(0)
@@ -685,10 +690,10 @@ class MainScreen(
      * 用歌手 / 专辑名算一个稳定的色相做渐变，再把首字母压上去。
      * 蓝牙这边拿不到图（车机蓝牙栈没实现 AVRCP 封面），所以绝大多数时候走这里。
      */
-    private fun updateCover(media: com.homeweb.lyriccar.model.MediaInfo) {
+    private fun updateCover(media: com.homeweb.lyriccar.model.MediaInfo, artistName: String = "") {
         val bytes = media.artBytes
         if (bytes == null) {
-            showCoverFallback(media)
+            showCoverFallback(media, artistName)
             lastArtUri = ""
             lastArtBytes = null
             return
@@ -702,7 +707,7 @@ class MainScreen(
             null
         }
         if (bitmap == null) {
-            showCoverFallback(media)
+            showCoverFallback(media, artistName)
         } else {
             cover.setImageBitmap(bitmap)
             cover.visibility = View.VISIBLE
@@ -710,8 +715,10 @@ class MainScreen(
         }
     }
 
-    private fun showCoverFallback(media: com.homeweb.lyriccar.model.MediaInfo) {
-        val seed = media.artist.ifBlank { media.album }.ifBlank { media.title }
+    private fun showCoverFallback(media: com.homeweb.lyriccar.model.MediaInfo, artistName: String) {
+        // artistLabel() 会把「歌名 - 歌手」里的歌名剥掉，用它比原始 artist 靠谱。
+        val cleanArtist = artistName.takeIf { it.isNotBlank() && it != "—" } ?: media.artist
+        val seed = cleanArtist.ifBlank { media.album }.ifBlank { media.title }
         val initials = coverInitials(seed)
         cover.visibility = View.GONE
         coverPlaceholder.visibility = View.VISIBLE

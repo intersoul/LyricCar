@@ -2,8 +2,10 @@ package com.homeweb.lyriccar.ui
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.MotionEvent
@@ -12,6 +14,7 @@ import android.view.animation.DecelerateInterpolator
 import com.homeweb.lyriccar.model.LyricLine
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * 歌词列表：当前句高亮并自动居中，长句按面板宽度换行（不截断、不压扁），
@@ -58,6 +61,17 @@ class LyricsView(context: Context) : View(context) {
 
     var onSeek: ((LyricLine) -> Unit)? = null
 
+    // Apple 风格的两层「虚化」缓冲：近处 1/2 分辨率、远处 1/4 分辨率，
+    // 放大回去自带柔化，等于便宜的模糊，比 RenderScript 稳（车机只有 Android 9）。
+    private var nearLayer: Bitmap? = null
+    private var farLayer: Bitmap? = null
+    private var layerW = 0
+    private var layerH = 0
+    private val layerPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private val layerDst = Rect()
+    private var popScale = 1f
+    private var popAnimator: ValueAnimator? = null
+
     private var downY = 0f
     private var downScroll = 0f
     private var moved = false
@@ -81,9 +95,11 @@ class LyricsView(context: Context) : View(context) {
 
     fun setLines(newLines: List<LyricLine>, current: Int) {
         val changed = newLines !== lines || current != lastIndex || newLines.size != lastCount
-        if (current != currentIndex) layoutDirty = true
+        val indexChanged = current != currentIndex
+        if (indexChanged) layoutDirty = true
         lines = newLines
         currentIndex = current
+        if (indexChanged && current >= 0) popActive()
         if (!changed) return
         lastCount = newLines.size
         lastIndex = current
@@ -96,6 +112,22 @@ class LyricsView(context: Context) : View(context) {
             }
         } else {
             invalidate()
+        }
+    }
+
+    /** 新的一句进来时轻轻弹一下，Apple 风格才有「跳」的感觉。 */
+    private fun popActive() {
+        if (style.visual != com.homeweb.lyriccar.model.LyricVisual.APPLE) return
+        popAnimator?.cancel()
+        popAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 420
+            interpolator = android.view.animation.OvershootInterpolator(3.5f)
+            addUpdateListener {
+                val k = it.animatedValue as Float
+                popScale = 1f + 0.06f * (1f - k)
+                invalidate()
+            }
+            start()
         }
     }
 
@@ -177,9 +209,10 @@ class LyricsView(context: Context) : View(context) {
             invalidate()
             return
         }
+        val apple = style.visual == com.homeweb.lyriccar.model.LyricVisual.APPLE
         animator = ValueAnimator.ofFloat(scrollOffset, target).apply {
-            duration = 320
-            interpolator = DecelerateInterpolator()
+            duration = if (apple) 460 else 320
+            interpolator = if (apple) android.view.animation.OvershootInterpolator(1.1f) else DecelerateInterpolator()
             addUpdateListener {
                 scrollOffset = it.animatedValue as Float
                 invalidate()
@@ -203,6 +236,11 @@ class LyricsView(context: Context) : View(context) {
 
         scrollOffset = scrollOffset.coerceIn(0f, maxScroll())
 
+        if (style.visual == com.homeweb.lyriccar.model.LyricVisual.APPLE) {
+            drawApple(canvas)
+            return
+        }
+
         for (i in blocks.indices) {
             val block = blocks[i]
             val blockTop = paddingTop + blockTops[i] - scrollOffset
@@ -222,6 +260,102 @@ class LyricsView(context: Context) : View(context) {
                 canvas.drawText(text, anchorX, baseline, paint)
             }
         }
+    }
+
+
+    /**
+     * Apple Music 风格的歌词：当前句锐利、带一点放大和光晕，
+     * 旁边几句按距离逐层虚化、变暗，滚到边缘再淡出。
+     */
+    private fun drawApple(canvas: Canvas) {
+        if (!ensureLayers()) return
+        val near = nearLayer ?: return
+        val far = farLayer ?: return
+        near.eraseColor(0)
+        far.eraseColor(0)
+
+        val nearCanvas = Canvas(near).apply { scale(0.5f, 0.5f) }
+        val farCanvas = Canvas(far).apply { scale(0.25f, 0.25f) }
+
+        val top = paddingTop
+        for (i in blocks.indices) {
+            val block = blocks[i]
+            val blockTop = top + blockTops[i] - scrollOffset
+            if (blockTop + block.height < -lineHeight) continue
+            if (blockTop > height + lineHeight) break
+
+            val distance = abs(i - currentIndex)
+            val centerY = blockTop + block.height / 2f
+            val edge = min(centerY, height - centerY).coerceAtLeast(0f)
+            // 预览框很矮时别把整屏都淡掉，按高度自适应
+            val fadeSpan = min(dpF(64f), height * 0.18f).coerceAtLeast(dpF(12f))
+            val edgeFade = (edge / fadeSpan).coerceIn(0f, 1f)
+            if (edgeFade <= 0.01f) continue
+            if (distance == 0) continue
+
+            val alpha = when (distance) {
+                1 -> 0.92f
+                2 -> 0.62f
+                3 -> 0.34f
+                else -> 0.18f
+            } * edgeFade
+
+            paint.textSize = inactiveSize
+            paint.typeface = Typeface.DEFAULT
+            paint.textAlign = if (style.centered) Paint.Align.CENTER else Paint.Align.LEFT
+            paint.color = style.inactiveColor
+            paint.alpha = (alpha * 255).toInt().coerceIn(0, 255)
+            paint.clearShadowLayer()
+            val target = if (distance <= 2) nearCanvas else farCanvas
+            val anchorX = if (style.centered) width / 2f else paddingHorizontal
+            block.rows.forEachIndexed { rowIndex, text ->
+                val rowTop = blockTop + rowIndex * lineHeight
+                val baseline = rowTop + lineHeight / 2f - (paint.ascent() + paint.descent()) / 2f
+                target.drawText(text, anchorX, baseline, paint)
+            }
+        }
+        paint.alpha = 255
+
+        layerDst.set(0, 0, width, height)
+        canvas.drawBitmap(far, null, layerDst, layerPaint)
+        canvas.drawBitmap(near, null, layerDst, layerPaint)
+
+        // 当前句：锐利 + 光晕 + 轻微放大
+        val block = blocks.getOrNull(currentIndex) ?: return
+        val blockTop = top + blockTops[currentIndex] - scrollOffset
+        val centerY = blockTop + block.height / 2f
+        paint.textSize = activeSize * 1.06f
+        paint.typeface = Typeface.DEFAULT_BOLD
+        paint.textAlign = if (style.centered) Paint.Align.CENTER else Paint.Align.LEFT
+        paint.color = style.activeColor
+        paint.alpha = 255
+        paint.setShadowLayer(dpF(18), 0f, 0f, style.activeColor and 0x00FFFFFF or 0x66000000)
+        val anchorX = if (style.centered) width / 2f else paddingHorizontal
+        canvas.save()
+        canvas.scale(popScale, popScale, if (style.centered) width / 2f else anchorX, centerY)
+        block.rows.forEachIndexed { rowIndex, text ->
+            val rowTop = blockTop + rowIndex * lineHeight
+            val baseline = rowTop + lineHeight / 2f - (paint.ascent() + paint.descent()) / 2f
+            canvas.drawText(text, anchorX, baseline, paint)
+        }
+        canvas.restore()
+        paint.clearShadowLayer()
+    }
+
+    private fun ensureLayers(): Boolean {
+        if (width <= 0 || height <= 0) return false
+        val w = width
+        val h = height
+        if (layerW == w && layerH == h && nearLayer?.isRecycled == false && farLayer?.isRecycled == false) {
+            return true
+        }
+        nearLayer?.recycle()
+        farLayer?.recycle()
+        nearLayer = Bitmap.createBitmap((w / 2).coerceAtLeast(1), (h / 2).coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        farLayer = Bitmap.createBitmap((w / 4).coerceAtLeast(1), (h / 4).coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        layerW = w
+        layerH = h
+        return true
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -288,6 +422,13 @@ class LyricsView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         animator?.cancel()
         animator = null
+        popAnimator?.cancel()
+        popAnimator = null
+        nearLayer?.recycle()
+        nearLayer = null
+        farLayer?.recycle()
+        farLayer = null
+        layerW = 0
         super.onDetachedFromWindow()
     }
 

@@ -62,4 +62,22 @@ data class BackgroundStyle(
     val imageName: String = "",
     /** 图片背景时左栏的底色：半透明 / 透明。别的背景模式下忽略。 */
     val panel: PanelTone = PanelTone.TRANSPARENT,
+    /**
+     * 取景中心点（归一化 0..1）。
+     *
+     * 选图时用户拖的那个圆点就是它；转屏 / 分屏时按这个点重新算裁切区域，
+     * 所以画面不会跑偏。老数据没有这两项，默认居中。
+     */
+    val focusX: Float = 0.5f,
+    val focusY: Float = 0.5f,
+    /** 取景倍率：1 = 刚好铺满，越大裁得越紧（上限 4）。 */
+    val zoom: Float = 1f,
+    /**
+     * 锚点（归一化 0..1）：取景页里那个可拖动的小圆点。
+     *
+     * 和 [focusX]/[focusY]（方框中心）分开存：方框决定当前屏幕比例下看到哪一块，
+     * 锚点则保证转屏 / 分屏后这个位置一定还在画面里。
+     */
+    val anchorX: Float = 0.5f,
+    val anchorY: Float = 0.5f,
 )

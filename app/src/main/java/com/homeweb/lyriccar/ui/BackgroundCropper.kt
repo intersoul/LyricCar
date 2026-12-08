@@ -14,6 +14,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.view.Gravity
+import android.view.ScaleGestureDetector
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
@@ -174,22 +175,42 @@ object BackgroundImages {
         }
     }
 
-    /** 已经保存好的背景图。 */
+    /** 已经保存好的背景图。长边超过 [MAX_EDGE] 时降采样，别把内存撑爆。 */
     fun loadSaved(context: Context): Bitmap? {
         val file = File(carlyricDirectory(context), FILE_NAME)
         if (!file.exists()) return null
         return try {
-            BitmapFactory.decodeFile(file.absolutePath)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            var sample = 1
+            while (max(bounds.outWidth, bounds.outHeight) / sample > MAX_EDGE) sample *= 2
+            BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            )
         } catch (_: Exception) {
             null
         }
     }
 
-    /** 按屏幕宽度存成 JPEG；失败返回 false。 */
-    fun save(context: Context, bitmap: Bitmap, targetWidth: Int): Boolean {
-        val width = min(bitmap.width, max(640, targetWidth))
-        val height = max(1, (width.toFloat() * bitmap.height / bitmap.width).toInt())
-        val scaled = if (width != bitmap.width) {
+    /**
+     * 按长边压成 JPEG（默认 2048）。
+     *
+     * 以前是「按屏幕宽度存成裁剪后的图」，转屏就只能从那张图里再取，像素不够；
+     * 现在存整张、只缩到 2048，取景交给显示时算。
+     */
+    fun save(context: Context, bitmap: Bitmap, maxEdge: Int = MAX_EDGE): Boolean {
+        val longest = max(bitmap.width, bitmap.height)
+        val width: Int
+        val height: Int
+        if (longest > maxEdge) {
+            width = (bitmap.width.toLong() * maxEdge / longest).toInt().coerceAtLeast(1)
+            height = (bitmap.height.toLong() * maxEdge / longest).toInt().coerceAtLeast(1)
+        } else {
+            width = bitmap.width
+            height = bitmap.height
+        }
+        val scaled = if (width != bitmap.width || height != bitmap.height) {
             Bitmap.createScaledBitmap(bitmap, width, height, true)
         } else {
             bitmap
@@ -206,13 +227,20 @@ object BackgroundImages {
         }
     }
 
-    fun targetWidth(activity: Activity): Int =
-        activity.resources.displayMetrics.widthPixels.coerceIn(640, 1920)
+    /** 存图用的长边上限：转屏后还要够裁，2048 是画质和内存的折中。 */
+    const val MAX_EDGE = 2048
 }
 
 /**
- * 屏幕比例的遮罩：把整张图片按 contain 铺开，中间放一个屏幕宽高比的框，
- * 手指拖框选择要用哪一块；框不能拖出图片。
+ * 选背景图用的取景器。
+ *
+ * 整张图按 contain 铺在对话框里，上面浮一个「和屏幕同比例」的取景框：
+ * - 双指缩放：改取景框的大小（放大 = 框变小 = 画面更放大）；
+ * - 单指拖动：移动取景框，框心就是那句「中心点」；
+ * - 框始终被夹在图片内，所以取景框不会拖出图片。
+ *
+ * 存下来的只有「中心点（归一化）+ 缩放倍率」，显示时按当前窗口比例现算，
+ * 于是竖屏、分屏都不会把图拉变形。
  */
 class BackgroundCropView(context: Context, private val bitmap: Bitmap) : View(context) {
 
@@ -223,20 +251,65 @@ class BackgroundCropView(context: Context, private val bitmap: Bitmap) : View(co
         strokeWidth = dpF(2)
         color = Palette.ACCENT
     }
-    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.ACCENT }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.ACCENT }
+    private val dotRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dpF(3)
+        color = 0xEEFFFFFF.toInt()
+    }
+    private val dotShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66000000 }
 
     private val imageRect = RectF()
-    private val maskRect = RectF()
-    private var aspect = 16f / 9f
+    private val frameRect = RectF()
 
-    private var downX = 0f
-    private var downY = 0f
-    private var startLeft = 0f
-    private var startTop = 0f
+    private var aspect = 16f / 9f
+    private var zoom = 1f
+    private var focusX = 0.5f
+    private var focusY = 0.5f
+    // 圆点：和方框分开拖，方框决定「现在看到哪」，圆点决定「转屏后谁必须还在画面里」。
+    private var anchorX = 0.5f
+    private var anchorY = 0.5f
+
+    private var lastX = 0f
+    private var lastY = 0f
+    private var draggingDot = false
+
+    private fun hitDot(x: Float, y: Float): Boolean {
+        val dx = x - (imageRect.left + anchorX * imageRect.width())
+        val dy = y - (imageRect.top + anchorY * imageRect.height())
+        return dx * dx + dy * dy <= dpF(52) * dpF(52)
+    }
+
+    /** 只动圆点：方框原地不动。 */
+    private fun setAnchorRaw(x: Float, y: Float) {
+        if (imageRect.width() <= 0f || imageRect.height() <= 0f) return
+        anchorX = ((x - imageRect.left) / imageRect.width()).coerceIn(0f, 1f)
+        anchorY = ((y - imageRect.top) / imageRect.height()).coerceIn(0f, 1f)
+        invalidate()
+    }
+
+    /** 只动方框：圆点原地不动。 */
+    private fun setFocusRaw(x: Float, y: Float) {
+        if (imageRect.width() <= 0f || imageRect.height() <= 0f) return
+        focusX = ((x - imageRect.left) / imageRect.width()).coerceIn(0f, 1f)
+        focusY = ((y - imageRect.top) / imageRect.height()).coerceIn(0f, 1f)
+        updateFrame()
+        invalidate()
+    }
+
+    private val scaleDetector = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                setZoom(zoom * detector.scaleFactor)
+                return true
+            }
+        },
+    )
 
     init {
         isClickable = true
-        contentDescription = "拖动选框，选择用作背景的区域"
+        contentDescription = "双指缩放，拖动圆点选择画面中心"
     }
 
     fun setTargetAspect(value: Float) {
@@ -265,75 +338,109 @@ class BackgroundCropView(context: Context, private val bitmap: Bitmap) : View(co
             (width + imageWidth) / 2f,
             (height + imageHeight) / 2f,
         )
-        var maskWidth = imageRect.width()
-        var maskHeight = maskWidth / aspect
-        if (maskHeight > imageRect.height()) {
-            maskHeight = imageRect.height()
-            maskWidth = maskHeight * aspect
-        }
-        maskRect.set(
-            imageRect.centerX() - maskWidth / 2f,
-            imageRect.centerY() - maskHeight / 2f,
-            imageRect.centerX() + maskWidth / 2f,
-            imageRect.centerY() + maskHeight / 2f,
-        )
-        clampMask()
+        updateFrame()
     }
 
-    private fun clampMask() {
-        val minLeft = imageRect.left
-        val maxLeft = max(minLeft, imageRect.right - maskRect.width())
-        val minTop = imageRect.top
-        val maxTop = max(minTop, imageRect.bottom - maskRect.height())
-        maskRect.offsetTo(
-            maskRect.left.coerceIn(minLeft, maxLeft),
-            maskRect.top.coerceIn(minTop, maxTop),
-        )
+    /** 按「比例 + 缩放 + 中心点」算出取景框，并把中心点夹回图片范围内。 */
+    private fun updateFrame() {
+        if (imageRect.width() <= 0f || imageRect.height() <= 0f) return
+        val bw = imageRect.width()
+        val bh = imageRect.height()
+        var frameWidth = bw
+        var frameHeight = bh
+        if (frameWidth / frameHeight > aspect) {
+            frameWidth = frameHeight * aspect
+        } else {
+            frameHeight = frameWidth / aspect
+        }
+        frameWidth /= zoom
+        frameHeight /= zoom
+        val cx = imageRect.left + focusX * bw
+        val cy = imageRect.top + focusY * bh
+        // 浮点误差会让 (right - frameWidth) 比 left 小几个 ulp，coerceIn 会抛
+        // IllegalArgumentException，所以先保证区间非空。
+        val maxLeft = (imageRect.right - frameWidth).coerceAtLeast(imageRect.left)
+        val maxTop = (imageRect.bottom - frameHeight).coerceAtLeast(imageRect.top)
+        val left = (cx - frameWidth / 2f).coerceIn(imageRect.left, maxLeft)
+        val top = (cy - frameHeight / 2f).coerceIn(imageRect.top, maxTop)
+        frameRect.set(left, top, left + frameWidth, top + frameHeight)
+        // focus 是圆点的位置，也是存盘的中心点；框被边界夹住时不再反过来改写它，
+        // 否则 1 倍（框=整张图）时拖动会把圆点“钉”在原地，看起来就是拖不动。
+    }
+
+    private fun setZoom(value: Float) {
+        val next = value.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        if (next == zoom) return
+        zoom = next
+        updateFrame()
+        invalidate()
+    }
+
+    private fun moveFocusBy(dx: Float, dy: Float) {
+        if (imageRect.width() <= 0f || imageRect.height() <= 0f) return
+        focusX += dx / imageRect.width()
+        focusY += dy / imageRect.height()
+        updateFrame()
+        invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        if (bitmap.isRecycled) return
         canvas.drawBitmap(bitmap, null, imageRect, bitmapPaint)
 
-        // 选框外面压暗，只留中间亮着
-        canvas.drawRect(0f, 0f, width.toFloat(), maskRect.top, dimPaint)
-        canvas.drawRect(0f, maskRect.bottom, width.toFloat(), height.toFloat(), dimPaint)
-        canvas.drawRect(0f, maskRect.top, maskRect.left, maskRect.bottom, dimPaint)
-        canvas.drawRect(maskRect.right, maskRect.top, width.toFloat(), maskRect.bottom, dimPaint)
+        // 框外压暗，只留取景框里亮着
+        canvas.drawRect(0f, 0f, width.toFloat(), frameRect.top, dimPaint)
+        canvas.drawRect(0f, frameRect.bottom, width.toFloat(), height.toFloat(), dimPaint)
+        canvas.drawRect(0f, frameRect.top, frameRect.left, frameRect.bottom, dimPaint)
+        canvas.drawRect(frameRect.right, frameRect.top, width.toFloat(), frameRect.bottom, dimPaint)
 
-        canvas.drawRect(maskRect, borderPaint)
-        val handle = dpF(9)
-        for (x in listOf(maskRect.left, maskRect.right)) {
-            for (y in listOf(maskRect.top, maskRect.bottom)) {
-                canvas.drawCircle(x, y, handle, handlePaint)
-            }
-        }
+        canvas.drawRect(frameRect, borderPaint)
+
+        // 中心点：阴影 + 白色圆环 + 实心点，拖它就是在图上选锚点
+        val cx = imageRect.left + anchorX * imageRect.width()
+        val cy = imageRect.top + anchorY * imageRect.height()
+        canvas.drawCircle(cx, cy + dpF(2), dpF(11), dotShadow)
+        canvas.drawCircle(cx, cy, dpF(10), dotRing)
+        canvas.drawCircle(cx, cy, dpF(4), dotPaint)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
-                downX = event.x
-                downY = event.y
-                startLeft = maskRect.left
-                startTop = maskRect.top
+                draggingDot = hitDot(event.x, event.y)
+                lastX = event.x
+                lastY = event.y
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                lastX = event.x
+                lastY = event.y
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
-                maskRect.offsetTo(startLeft + (event.x - downX), startTop + (event.y - downY))
-                clampMask()
-                invalidate()
+                if (scaleDetector.isInProgress || event.pointerCount > 1) return true
+                if (draggingDot) {
+                    setAnchorRaw(event.x, event.y)
+                } else {
+                    setFocusRaw(event.x, event.y)
+                }
+                lastX = event.x
+                lastY = event.y
                 return true
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                draggingDot = false
                 performClick()
                 return true
             }
         }
-        return super.onTouchEvent(event)
+        return true
     }
 
     override fun performClick(): Boolean {
@@ -341,37 +448,38 @@ class BackgroundCropView(context: Context, private val bitmap: Bitmap) : View(co
         return true
     }
 
-    /** 把选框里的区域从原图裁出来；没准备好返回 null。 */
-    fun crop(): Bitmap? {
-        if (imageRect.width() <= 0f || imageRect.height() <= 0f) return null
-        val ratioX = (maskRect.left - imageRect.left) / imageRect.width()
-        val ratioY = (maskRect.top - imageRect.top) / imageRect.height()
-        val ratioW = maskRect.width() / imageRect.width()
-        val ratioH = maskRect.height() / imageRect.height()
-        val x = (ratioX * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
-        val y = (ratioY * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
-        val w = (ratioW * bitmap.width).toInt().coerceIn(1, bitmap.width - x)
-        val h = (ratioH * bitmap.height).toInt().coerceIn(1, bitmap.height - y)
-        return try {
-            Bitmap.createBitmap(bitmap, x, y, w, h)
-        } catch (_: Exception) {
-            null
-        }
+    fun focusX(): Float = focusX
+
+    fun focusY(): Float = focusY
+
+    fun anchorX(): Float = anchorX
+
+    fun anchorY(): Float = anchorY
+
+    fun zoom(): Float = zoom
+
+    companion object {
+        const val MIN_ZOOM = 1f
+
+        /** 最多放大到 4 倍，再大就只剩像素了。 */
+        const val MAX_ZOOM = 4f
     }
 }
 
 /**
- * 全屏的裁剪对话框：中间是 [BackgroundCropView]，底部「取消 / 使用这张」。
- * 原图由对话框负责回收，裁剪出来的位图交给 onConfirm 的调用方回收。
+ * 全屏的取景对话框：中间是 [BackgroundCropView]，底部「取消 / 使用这张」。
+ * 确认时把原图和「中心点 + 缩放」交给调用方；原图由调用方负责回收。
  */
 class BackgroundCropperDialog(
     private val activity: Activity,
     private val bitmap: Bitmap,
-    private val onConfirm: (Bitmap) -> Unit,
+    private val targetAspect: Float,
+    private val onConfirm: (Bitmap, Float, Float, Float, Float, Float) -> Unit,
 ) {
 
     private val dialog = Dialog(activity, android.R.style.Theme_Material_NoActionBar)
     private val cropView = BackgroundCropView(activity, bitmap)
+    private var confirmed = false
 
     fun show() {
         val root = FrameLayout(activity).apply {
@@ -382,17 +490,23 @@ class BackgroundCropperDialog(
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
-            ),
+            ).apply {
+                // 上下工具条是叠在图上的，这里留出等高留白，取景框的边才看得见。
+                topMargin = activity.dp(52)
+                bottomMargin = activity.dp(76)
+            },
         )
-        cropView.setTargetAspect(BackgroundImages.screenAspect(activity))
+        cropView.setTargetAspect(targetAspect)
 
         val header = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPaddingDp(24, 16, 24, 12)
+            // 图片可能是任何颜色，垫一层半透明底，标题才读得清。
+            setBackgroundColor(0xB3000000.toInt())
         }
         header.addView(
-            textView(activity, "拖动选框，选择用作背景的区域", 16, 0xFFFFFFFF.toInt(), bold = true),
+            textView(activity, "双指缩放，拖动圆点选中心", 16, 0xFFFFFFFF.toInt(), bold = true),
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
         header.addView(textButton(activity, "✕") { dialog.dismiss() })
@@ -409,20 +523,23 @@ class BackgroundCropperDialog(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             setPaddingDp(24, 12, 24, 20)
+            setBackgroundColor(0xB3000000.toInt())
         }
         actions.addView(textButton(activity, "取消") { dialog.dismiss() })
         actions.addView(space(activity, 0).apply {
             layoutParams = LinearLayout.LayoutParams(activity.dp(12), 1)
         })
         actions.addView(filledButton(activity, "使用这张") {
-            val cropped = cropView.crop()
-            if (cropped == null) {
-                toast(activity, "裁剪失败，换一张试试")
-                dialog.dismiss()
-            } else {
-                onConfirm(cropped)
-                dialog.dismiss()
-            }
+            confirmed = true
+            onConfirm(
+                bitmap,
+                cropView.focusX(),
+                cropView.focusY(),
+                cropView.zoom(),
+                cropView.anchorX(),
+                cropView.anchorY(),
+            )
+            dialog.dismiss()
         })
         root.addView(
             actions,
@@ -451,7 +568,8 @@ class BackgroundCropperDialog(
 
         dialog.setContentView(root)
         dialog.setOnDismissListener {
-            if (!bitmap.isRecycled) bitmap.recycle()
+            // 取消时由对话框回收；确认时交给调用方（后台线程还要读它）。
+            if (!confirmed && !bitmap.isRecycled) bitmap.recycle()
         }
         dialog.show()
         dialog.window?.apply {

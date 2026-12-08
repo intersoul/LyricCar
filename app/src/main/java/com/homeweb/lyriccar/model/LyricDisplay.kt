@@ -62,8 +62,20 @@ enum class LyricColorPreset(
     }
 }
 
+/** 歌词的显示风格：经典 = 简洁高亮；Apple = 模糊景深 + 弹跳的当前句。 */
+enum class LyricVisual(val label: String) {
+    CLASSIC("经典"),
+    APPLE("Apple");
+
+    companion object {
+        fun fromName(name: String?): LyricVisual =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: CLASSIC
+    }
+}
+
 /** 歌词显示样式（全部可以在「设置 → 歌词样式」里调）。 */
 data class LyricDisplay(
+    val visual: LyricVisual = LyricVisual.CLASSIC,
     val font: LyricFontScale = LyricFontScale.NORMAL,
     val spacing: LyricLineSpacing = LyricLineSpacing.NORMAL,
     val alignment: LyricAlignment = LyricAlignment.LEFT,

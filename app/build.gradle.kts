@@ -20,8 +20,8 @@ if (hasReleaseKey) {
 
 // ── 版本号 ─────────────────────────────────────────────
 // 只在这里定义一次：APK 文件名（LyricCar v2.4.0.apk）和「关于」面板都读它。
-val appVersionCode = 15
-val appVersionName = "2.6.3"
+val appVersionCode = 17
+val appVersionName = "2.6.5"
 
 android {
     namespace = "com.homeweb.lyriccar"
